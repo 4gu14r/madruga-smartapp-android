@@ -62,43 +62,53 @@ class SmartAppApi(
         query: String,
         categoryId: Long?
     ): List<CatalogProduct> = withContext(Dispatchers.IO) {
-        val parameters = mutableListOf("per_page=100")
+        val products = mutableListOf<CatalogProduct>()
+        var currentPage = 1
+        var lastPage = 1
 
-        if (query.isNotBlank()) {
-            parameters += "q=${URLEncoder.encode(query.trim(), "UTF-8")}"
-        }
+        do {
+            val parameters = mutableListOf(
+                "per_page=100",
+                "page=$currentPage"
+            )
 
-        if (categoryId != null) {
-            parameters += "category_id=$categoryId"
-        }
+            if (query.isNotBlank()) {
+                parameters += "q=${URLEncoder.encode(query.trim(), "UTF-8")}"
+            }
 
-        val response = request(
-            "GET",
-            "/api/v1/catalog/products?${parameters.joinToString("&")}"
-        )
-        val data = response.optJSONArray("data") ?: JSONArray()
+            if (categoryId != null) {
+                parameters += "category_id=$categoryId"
+            }
 
-        buildList {
+            val response = request(
+                "GET",
+                "/api/v1/catalog/products?${parameters.joinToString("&")}"
+            )
+            val data = response.optJSONArray("data") ?: JSONArray()
+
             for (index in 0 until data.length()) {
                 val product = data.optJSONObject(index) ?: continue
                 val category = product.optJSONObject("category")
                 val rawPrice = product.optString("sale_price", "0.00")
 
-                add(
-                    CatalogProduct(
-                        id = product.optLong("id"),
-                        name = product.optString("name"),
-                        categoryName = category?.optString("name").orEmpty(),
-                        salePrice = rawPrice.toBigDecimalOrNull() ?: BigDecimal.ZERO,
-                        availableQuantity = product.optInt("available_quantity").coerceAtLeast(0),
-                        isAvailable = product.optBoolean(
-                            "is_available",
-                            product.optInt("available_quantity") > 0
-                        )
+                products += CatalogProduct(
+                    id = product.optLong("id"),
+                    name = product.optString("name"),
+                    categoryName = category?.optString("name").orEmpty(),
+                    salePrice = rawPrice.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                    availableQuantity = product.optInt("available_quantity").coerceAtLeast(0),
+                    isAvailable = product.optBoolean(
+                        "is_available",
+                        product.optInt("available_quantity") > 0
                     )
                 )
             }
-        }
+
+            lastPage = response.optInt("last_page", currentPage).coerceAtLeast(currentPage)
+            currentPage += 1
+        } while (currentPage <= lastPage)
+
+        products
     }
 
     suspend fun createPendingOrder(
