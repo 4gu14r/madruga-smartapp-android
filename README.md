@@ -1,6 +1,6 @@
-# Madruga SmartApp Android
+# Madruga SmartPOS Android
 
-Native Android Mini App for Mercado Pago Point Smart terminals.
+Native Android point-of-sale application for Mercado Pago Point Smart terminals.
 
 This repository contains the Android application only. The Laravel backend, business rules, product catalog, inventory, order validation, and payment orchestration remain in the `madruga-distro` repository.
 
@@ -16,7 +16,7 @@ This repository contains the Android application only. The Laravel backend, busi
 ## Repositories
 
 - Backend: https://github.com/4gu14r/madruga-distro
-- Android Mini App: https://github.com/4gu14r/madruga-smartapp-android
+- Android app: https://github.com/4gu14r/madruga-smartapp-android
 
 ## Branch strategy
 
