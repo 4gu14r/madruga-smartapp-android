@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MadrugaSmartApp"
+rootProject.name = "MadrugaSmartPOS"
 include(":app")
