@@ -57,15 +57,21 @@ The application uses these endpoints:
 
 - `GET /api/v1/catalog/categories`
 - `GET /api/v1/catalog/products`
-- `POST /api/v1/sales/orders`
+- `POST /api/v1/sales/orders` — creates a local pending order and reserves stock.
+- `POST /api/v1/sales/orders/{public_id}/point-payment` — asks Laravel to send the order to the configured Point terminal.
+- `GET /api/v1/sales/orders/{public_id}` — reads payment status and lets Laravel reconcile a missed webhook.
 
-Order creation sends an `Idempotency-Key` header. Prices and inventory are always recalculated by the Laravel backend.
+Order creation sends an `Idempotency-Key` header. Prices and inventory are always recalculated by the Laravel backend. The app polls the authenticated status endpoint every ten seconds after a Point order has been created; Laravel rate-limits provider reconciliation to the same interval.
 
-## Mercado Pago integration
+A pending order becomes paid only after Laravel confirms the provider order and records the sale/stock movement. `paid_stock_conflict` means Mercado Pago confirmed payment, but the inventory needs manual reconciliation. The UI must never ask the operator to charge again in this state.
 
-The Mini App launcher category is included in the Android manifest. The payment SDK, `CLIENT_ID`, `PLATFORM_ID`, and other integration metadata must be configured from the real integration kit and identifiers issued for this application. Demo credentials must never be reused.
+## Mercado Pago Point integration
 
-Do not implement card processing, QR collection, terminal printing, camera access, or Bluetooth access outside the official Mercado Pago SDK.
+The Android client does **not** call Mercado Pago directly and does not embed an Access Token, terminal ID, webhook secret, or Point SDK. It sends the pending order to Laravel, and Laravel calls the official Point Orders API.
+
+The backend integration is disabled by default. An administrator must configure the server-side credentials and the correct Point terminal before enabling it. The Point Smart 2 must be in integrated **PDV** mode to receive API Orders; this application never changes the terminal mode. Confirm the current terminal setup with the responsible operator before enabling production payments.
+
+No real charge is created by the Android CI or local build. Use a test environment and an approved test terminal before enabling production.
 
 ## Security
 
