@@ -32,7 +32,11 @@ data class PendingOrder(
     val publicId: String,
     val status: String,
     val amount: String,
-    val expiresAt: String
+    val expiresAt: String,
+    val providerOrderId: String? = null,
+    val providerStatus: String? = null,
+    val paymentId: String? = null,
+    val paidAt: String? = null
 )
 
 class SmartAppApi(
@@ -134,15 +138,58 @@ class SmartAppApi(
             payload = payload,
             idempotencyKey = idempotencyKey
         )
-        val data = response.getJSONObject("data")
 
-        PendingOrder(
+        parseOrder(response)
+    }
+
+    /**
+     * Sends a server-calculated pending order to the configured Point terminal.
+     * No Mercado Pago credential or terminal identifier is ever sent by Android.
+     */
+    suspend fun startPointPayment(publicId: String): PendingOrder = withContext(Dispatchers.IO) {
+        require(publicId.isNotBlank()) { "O identificador do pedido está vazio." }
+
+        val response = request(
+            method = "POST",
+            path = "/api/v1/sales/orders/${encodePathSegment(publicId)}/point-payment"
+        )
+
+        parseOrder(response)
+    }
+
+    /**
+     * Reads the status from Laravel. The backend reconciles the provider order
+     * at most once every ten seconds while payment is still pending.
+     */
+    suspend fun getOrderStatus(publicId: String): PendingOrder = withContext(Dispatchers.IO) {
+        require(publicId.isNotBlank()) { "O identificador do pedido está vazio." }
+
+        val response = request(
+            method = "GET",
+            path = "/api/v1/sales/orders/${encodePathSegment(publicId)}"
+        )
+
+        parseOrder(response)
+    }
+
+    private fun parseOrder(response: JSONObject): PendingOrder {
+        val data = response.getJSONObject("data")
+        val payment = data.optJSONObject("payment")
+
+        return PendingOrder(
             publicId = data.optString("public_id"),
             status = data.optString("status"),
-            amount = data.optString("amount"),
-            expiresAt = data.optString("expires_at")
+            amount = data.optString("amount", "0.00"),
+            expiresAt = data.optString("expires_at").takeUnless { it == "null" }.orEmpty(),
+            providerOrderId = payment?.optNullableString("provider_order_id"),
+            providerStatus = payment?.optNullableString("provider_status"),
+            paymentId = payment?.optNullableString("payment_id"),
+            paidAt = data.optString("paid_at").takeUnless { it == "null" }
         )
     }
+
+    private fun encodePathSegment(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private fun request(
         method: String,
@@ -189,15 +236,24 @@ class SmartAppApi(
             val responseBody = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
             if (statusCode !in 200..299) {
-                val serverMessage = runCatching {
-                    JSONObject(responseBody).optString("message")
-                }.getOrNull()
+                val errorBody = runCatching { JSONObject(responseBody) }.getOrNull()
+                val serverMessage = errorBody?.optString("message")
+                val providerCode = errorBody?.optString("code")?.takeIf { it.isNotBlank() && it != "null" }
 
-                val message = serverMessage
-                    ?.takeIf { it.isNotBlank() }
-                    ?: "A API retornou um erro (HTTP $statusCode)."
+                val message = buildString {
+                    append(
+                        serverMessage
+                            ?.takeIf { it.isNotBlank() && it != "null" }
+                            ?: "A API retornou um erro (HTTP $statusCode)."
+                    )
+                    if (providerCode != null) {
+                        append(" (")
+                        append(providerCode)
+                        append(")")
+                    }
+                }
 
-                throw SmartAppApiException(message, statusCode)
+                throw SmartAppApiException(message, statusCode, providerCode)
             }
 
             return if (responseBody.isBlank()) JSONObject() else JSONObject(responseBody)
@@ -213,7 +269,11 @@ class SmartAppApi(
     }
 }
 
+private fun JSONObject.optNullableString(name: String): String? =
+    optString(name).takeIf { it.isNotBlank() && it != "null" }
+
 class SmartAppApiException(
     message: String,
-    val statusCode: Int? = null
+    val statusCode: Int? = null,
+    val providerCode: String? = null
 ) : Exception(message)

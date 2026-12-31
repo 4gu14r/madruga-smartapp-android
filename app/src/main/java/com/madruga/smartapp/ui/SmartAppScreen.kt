@@ -219,6 +219,8 @@ private fun CatalogScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showCart by remember { mutableStateOf(false) }
     var pendingOrder by remember { mutableStateOf<PendingOrder?>(null) }
+    var isStartingPointPayment by remember { mutableStateOf(false) }
+    var pointPaymentError by remember { mutableStateOf<String?>(null) }
     var idempotencyKey by remember { mutableStateOf(UUID.randomUUID().toString()) }
     val cart = remember { mutableStateMapOf<Long, CartLine>() }
 
@@ -247,6 +249,32 @@ private fun CatalogScreen(
             errorMessage = exception.message ?: "Não foi possível carregar o catálogo."
         } finally {
             isLoadingProducts = false
+        }
+    }
+
+    LaunchedEffect(api, pendingOrder?.publicId, pendingOrder?.providerOrderId) {
+        val initialOrder = pendingOrder ?: return@LaunchedEffect
+        val currentApi = api ?: return@LaunchedEffect
+
+        if (initialOrder.providerOrderId.isNullOrBlank()) {
+            return@LaunchedEffect
+        }
+
+        while (true) {
+            delay(10_000)
+
+            try {
+                val refreshed = currentApi.getOrderStatus(initialOrder.publicId)
+                pendingOrder = refreshed
+                pointPaymentError = null
+
+                if (refreshed.isTerminalPaymentState()) {
+                    break
+                }
+            } catch (exception: Exception) {
+                pointPaymentError = exception.message
+                    ?: "Não foi possível atualizar o status. O servidor continuará recebendo o Webhook."
+            }
         }
     }
 
@@ -504,8 +532,21 @@ private fun CatalogScreen(
 
     pendingOrder?.let { order ->
         AlertDialog(
-            onDismissRequest = { pendingOrder = null },
-            title = { Text("Pedido reservado") },
+            onDismissRequest = {
+                if (!isStartingPointPayment) {
+                    pendingOrder = null
+                    pointPaymentError = null
+                }
+            },
+            title = {
+                Text(
+                    when (order.status) {
+                        "paid" -> "Pagamento aprovado"
+                        "paid_stock_conflict" -> "Pagamento confirmado"
+                        else -> "Pedido na Point Smart 2"
+                    }
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Pedido: " + order.publicId)
@@ -514,25 +555,128 @@ private fun CatalogScreen(
                             order.amount.toBigDecimalOrNull() ?: BigDecimal.ZERO
                         )
                     )
-                    Text("Status: " + order.status)
                     Text(
-                        "O pagamento ainda não foi iniciado. A próxima etapa será integrar o SDK oficial do Mercado Pago."
+                        text = paymentStatusLabel(order),
+                        fontWeight = FontWeight.SemiBold,
+                        color = when (order.status) {
+                            "paid" -> MaterialTheme.colorScheme.primary
+                            "paid_stock_conflict", "failed", "canceled", "refunded" ->
+                                MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
                     )
+
+                    when {
+                        order.status == "paid" -> {
+                            Text("A venda foi registrada e o estoque foi atualizado pelo backend.")
+                        }
+
+                        order.status == "paid_stock_conflict" -> {
+                            Text(
+                                "Não envie outra cobrança. O pagamento foi confirmado, mas o estoque precisa de reconciliação manual no Madruga Distro.",
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        order.status in setOf("failed", "canceled", "refunded") -> {
+                            Text("Este pagamento não está aguardando confirmação. Confira o histórico no Madruga antes de criar outro pedido.")
+                        }
+
+                        order.providerOrderId.isNullOrBlank() -> {
+                            Text("O pedido foi reservado no servidor. Envie a cobrança para a maquininha quando ela estiver pronta.")
+                            pointPaymentError?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error)
+                            }
+                            Button(
+                                enabled = !isStartingPointPayment,
+                                onClick = {
+                                    val currentApi = api ?: return@Button
+                                    scope.launch {
+                                        isStartingPointPayment = true
+                                        pointPaymentError = null
+                                        try {
+                                            pendingOrder = currentApi.startPointPayment(order.publicId)
+                                        } catch (exception: Exception) {
+                                            pointPaymentError = exception.message
+                                                ?: "Não foi possível enviar a cobrança para a maquininha."
+                                        } finally {
+                                            isStartingPointPayment = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (isStartingPointPayment) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.padding(end = 8.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Text("Enviando para a maquininha...")
+                                } else {
+                                    Text("Enviar cobrança para a maquininha")
+                                }
+                            }
+                        }
+
+                        else -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(strokeWidth = 2.dp)
+                                Text("Aguardando a atualização do pagamento...")
+                            }
+                            Text(
+                                "O aplicativo consulta o status periodicamente. A confirmação e a baixa do estoque são feitas pelo backend."
+                            )
+                            pointPaymentError?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+
                     if (order.expiresAt.isNotBlank()) {
                         Text(
                             text = "Reserva até: " + order.expiresAt,
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = { pendingOrder = null }) {
+                TextButton(
+                    enabled = !isStartingPointPayment,
+                    onClick = {
+                        pendingOrder = null
+                        pointPaymentError = null
+                    }
+                ) {
                     Text("Fechar")
                 }
             }
         )
     }
+}
+
+
+private fun PendingOrder.isTerminalPaymentState(): Boolean =
+    status in setOf("paid", "paid_stock_conflict", "failed", "canceled", "refunded") ||
+        (status == "expired" && providerStatus in setOf("expired", "failed", "canceled"))
+
+private fun paymentStatusLabel(order: PendingOrder): String = when {
+    order.status == "paid" -> "Pagamento aprovado"
+    order.status == "paid_stock_conflict" -> "Pagamento aprovado; estoque requer conferência"
+    order.status == "failed" -> "Pagamento recusado ou não concluído"
+    order.status == "canceled" -> "Cobrança cancelada"
+    order.status == "refunded" -> "Pagamento reembolsado"
+    order.providerStatus == "action_required" -> "Ação necessária na maquininha"
+    order.providerStatus == "at_terminal" -> "Aguardando pagamento na maquininha"
+    order.providerStatus == "created" -> "Cobrança enviada para a maquininha"
+    order.providerStatus == "processed" -> "Pagamento processado; confirmando a venda"
+    order.providerStatus == "expired" -> "Cobrança expirada"
+    order.status == "expired" -> "Reserva local expirada; verificando o terminal"
+    else -> "Aguardando envio da cobrança"
 }
 
 @Composable
